@@ -177,7 +177,7 @@ async def poll_quantile_order_intents():
                     stock["Max Loss"] = float(claimed["max_loss"])
 
                 loop = asyncio.get_running_loop()
-                skip = await loop.run_in_executor(None, order_control.skip_reason)
+                skip = await loop.run_in_executor(None, order_control.skip_reason, "quantile")
                 if skip:
                     quantile_order_intents.mark_intent_result(entry_id, "skipped", outcome=skip[1])
                     logging.info(f"⏭️ Order skipped for {stock['Stock Name']} | {skip[1]}")
@@ -390,7 +390,7 @@ async def run_nifty_breakout_trade():
             # can be switched back off, so that only pauses; once a trade
             # has reached 1:2 the strategy is done for the day.
             loop = asyncio.get_running_loop()
-            skip = await loop.run_in_executor(None, order_control.skip_reason)
+            skip = await loop.run_in_executor(None, order_control.skip_reason, "nifty")
             if skip:
                 kind, text = skip
                 if skip_alerted != text:
@@ -403,7 +403,7 @@ async def run_nifty_breakout_trade():
                 continue
             if skip_alerted:
                 skip_alerted = None
-                await send_telegram_message("▶️ Skip-orders toggle is OFF — Nifty breakout orders resumed")
+                await send_telegram_message("▶️ Nifty breakout skip toggle is OFF — orders resumed")
 
             logging.info("📥 Reading breakout signals from S3")
             df = read_csv_from_s3(S3_BUCKET, CSV_KEY)
@@ -445,7 +445,7 @@ async def run_nifty_breakout_trade():
 
                 # Re-checked right before placing: the 1st trade may have
                 # reached 1:2, or the toggle flipped, since the poll began.
-                skip = await loop.run_in_executor(None, order_control.skip_reason)
+                skip = await loop.run_in_executor(None, order_control.skip_reason, "nifty")
                 if skip:
                     break
 

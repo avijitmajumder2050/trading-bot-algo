@@ -3,8 +3,9 @@
 
 Two small JSON files per IST trading day in S3:
 
-  trading-bot/order-control/<YYYY-MM-DD>/manual.json  — the admin toggle
-      {"skip": true|false, "by": ..., "at": ...}   (written by Quantile)
+  trading-bot/order-control/<YYYY-MM-DD>/manual.json  — the admin toggles
+      {"skip_quantile": bool, "skip_nifty": bool, "by": ..., "at": ...}
+      (written by Quantile; one switch per order source)
   trading-bot/order-control/<YYYY-MM-DD>/auto.json    — the 1:2 rule
       {"skip": true, "symbol": ..., "rr": ..., "at": ...}  (written here)
 
@@ -12,7 +13,10 @@ The date is part of the key, so every new day starts with no files =
 orders ON (the default) — no reset job needed. Separate files per writer
 so the toggle and the 1:2 rule can never overwrite each other.
 
-Auto rule: once the day's first trade touches 2R (live price at entry ±
+Sources: "quantile" = Quantile's pick (breakout race / pivot) intents,
+"nifty" = this bot's own Nifty 15-min breakout.
+
+Auto rule (both ways): once the day's first trade touches 2R (live price at entry ±
 2 x risk), no further order is placed that day, from either source (the
 Nifty breakout strategy or a Quantile intent).
 """
@@ -49,7 +53,18 @@ def _read(name, date_str):
         raise
 
 
-def skip_reason(date_str=None):
+SOURCE_LABELS = {"quantile": "Quantile pick", "nifty": "Nifty 15-min breakout"}
+
+
+def _manual_skip(manual, source):
+    if not manual:
+        return False
+    if f"skip_{source}" in manual:
+        return bool(manual[f"skip_{source}"])
+    return bool(manual.get("skip"))  # single-toggle files from before the split
+
+
+def skip_reason(source, date_str=None):
     """(kind, text) if orders are skipped today — kind "manual" (the
     toggle; can be switched back off) or "auto" (1:2 reached; final for
     the day) — or None if orders go ahead.
@@ -62,8 +77,8 @@ def skip_reason(date_str=None):
     except Exception as exc:
         logger.error(f"❌ order-control read failed, orders NOT skipped: {exc}")
         return None
-    if manual and manual.get("skip"):
-        return "manual", f"Skip-orders toggle is ON (set by {manual.get('by') or 'admin'})"
+    if _manual_skip(manual, source):
+        return "manual", f"{SOURCE_LABELS[source]} skip toggle is ON (set by {manual.get('by') or 'admin'})"
     if auto and auto.get("skip"):
         return "auto", f"1st trade {auto.get('symbol')} already reached 1:{AUTO_SKIP_RR:g} — 2nd order not needed"
     return None
