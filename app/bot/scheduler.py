@@ -15,7 +15,7 @@ from app.strategy.stock_selector import select_best_stock,rank_stocks
 from app.strategy.nifty_filter import is_breadth_trade_allowed
 from app.execution.trade_executor import execute_trade
 from app.broker.market_data import get_market_breadth
-from app.integrations import quantile_order_intents
+from app.integrations import quantile_order_intents, order_control
 import random
 
 # --------------------------
@@ -176,12 +176,19 @@ async def poll_quantile_order_intents():
                 if claimed.get("max_loss") is not None:
                     stock["Max Loss"] = float(claimed["max_loss"])
 
+                loop = asyncio.get_running_loop()
+                skip = await loop.run_in_executor(None, order_control.skip_reason)
+                if skip:
+                    quantile_order_intents.mark_intent_result(entry_id, "skipped", outcome=skip[1])
+                    logging.info(f"⏭️ Order skipped for {stock['Stock Name']} | {skip[1]}")
+                    await send_telegram_message(f"⏭️ Auto-order SKIPPED for {stock['Stock Name']} — {skip[1]}")
+                    continue
+
                 logging.info(f"📥 Claimed Quantile order intent | {stock['Stock Name']}")
                 await send_telegram_message(
                     f"📥 Placing auto-order for {stock['Stock Name']} (from Quantile breakout win)"
                 )
 
-                loop = asyncio.get_running_loop()
                 result = await loop.run_in_executor(None, execute_trade, stock, dhan)
 
                 if not result:
@@ -366,6 +373,7 @@ async def run_nifty_breakout_trade():
         await asyncio.sleep(wait_seconds)
 
     tried = set()          # sent to execute_trade() - never retried today
+    skip_alerted = None    # last skip reason sent to Telegram
     breadth_alerted = set()  # breadth-filter skip already sent to Telegram
     attempt = 0
 
@@ -377,6 +385,25 @@ async def run_nifty_breakout_trade():
                 logging.info(f"⏹️ {NIFTY_BREAKOUT_END_HOUR}:{NIFTY_BREAKOUT_END_MINUTE:02d} IST reached with no trade - stopping breakout watch for today")
                 await send_telegram_message("⏹️ No breakout trade by 10:30 — stopping breakout watch for today")
                 return
+
+            # Skip-orders toggle / 1:2 rule (order_control). The toggle
+            # can be switched back off, so that only pauses; once a trade
+            # has reached 1:2 the strategy is done for the day.
+            loop = asyncio.get_running_loop()
+            skip = await loop.run_in_executor(None, order_control.skip_reason)
+            if skip:
+                kind, text = skip
+                if skip_alerted != text:
+                    skip_alerted = text
+                    logging.info(f"⏭️ Nifty breakout orders skipped | {text}")
+                    await send_telegram_message(f"⏭️ Nifty breakout orders skipped — {text}")
+                if kind == "auto":
+                    return
+                await asyncio.sleep(NIFTY_BREAKOUT_POLL_INTERVAL_SECONDS)
+                continue
+            if skip_alerted:
+                skip_alerted = None
+                await send_telegram_message("▶️ Skip-orders toggle is OFF — Nifty breakout orders resumed")
 
             logging.info("📥 Reading breakout signals from S3")
             df = read_csv_from_s3(S3_BUCKET, CSV_KEY)
@@ -415,6 +442,12 @@ async def run_nifty_breakout_trade():
                             f"❌ Trade skipped for {name} ({stock['Signal']}) | Breadth filter not passed\n{breadth_txt}"
                         )
                     continue
+
+                # Re-checked right before placing: the 1st trade may have
+                # reached 1:2, or the toggle flipped, since the poll began.
+                skip = await loop.run_in_executor(None, order_control.skip_reason)
+                if skip:
+                    break
 
                 attempt += 1
                 tried.add(name)

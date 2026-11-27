@@ -6,6 +6,7 @@ from app.execution.position_manager import PositionManager
 from app.broker.dhan_super_client import DhanSuperBroker
 from app.broker.market_data import get_ltp
 from app.config.settings import IST
+from app.integrations import order_control
 from datetime import datetime
 
 def execute_trade(stock, dhan_context):
@@ -119,10 +120,19 @@ def execute_trade(stock, dhan_context):
         if pnl is None and exit_price:
             pnl = sg * (exit_price - entry_price) * qty
         rr = sg * (exit_price - entry_price) / risk if exit_price and risk else None
+        if rr is not None and rr >= order_control.AUTO_SKIP_RR and not two_r["hit"]:
+            two_r["hit"] = True
+            order_control.mark_auto_skip(name, rr)
         logging.info(f"🏁 {name} closed | {reason} | exit={exit_price} pnl={pnl} rr={rr}")
         return {**order_info, "outcome": outcome, "exit_reason": reason, "exit_price": exit_price,
                 "pnl": pnl, "rr": rr, "entry_time": entry_time.strftime("%H:%M"),
                 "exit_time": datetime.now(IST).strftime("%H:%M")}
+
+    # 1:2 rule — once this trade touches 2R, no 2nd order today
+    # (order_control.skip_reason, checked before every order).
+    two_r = {"hit": False}
+    sg_side = 1 if side == "BUY" else -1
+    risk_per_share = abs(entry_price - sl_price)
 
     while True:
         # 🔎 Check Super Order exit status
@@ -153,6 +163,12 @@ def execute_trade(stock, dhan_context):
         logging.info(
             f"📈 LTP Monitor | {name} | LTP={ltp}"
         )
+        if not two_r["hit"] and risk_per_share:
+            rr_now = sg_side * (ltp - entry_price) / risk_per_share
+            if rr_now >= order_control.AUTO_SKIP_RR:
+                two_r["hit"] = True
+                order_control.mark_auto_skip(name, rr_now)
+
         action = pm.process_ltp(ltp)
 
         # 1R reached → log only. The Super Order's own trailingJump (0.5R,
